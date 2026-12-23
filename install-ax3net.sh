@@ -1,8 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
-#  ax3net 1.1 :: pemasang + pembaru  ::  jalankan: bash <(curl -fsSL <url-raw>)
+#  ax3net 1.2 :: pemasang + pembaru  ::  jalankan: bash <(curl -fsSL <url-raw>)
 set -uo pipefail
 
-# ---- ganti dengan URL raw file ini setelah diunggah ----
 AX3NET_URL="https://raw.githubusercontent.com/skyyror/ax3net/main/install-ax3net.sh"
 
 R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; D=$'\e[2m'; X=$'\e[0m'
@@ -279,7 +278,7 @@ preflight() {
   printf '%s+-------------------------------+%s\n' "$D" "$X"
   have termux-vibrate || printf '%s catatan: termux-api tidak ada, getar mati%s\n' "$Y" "$X"
   if [ "$bad" = 1 ]; then
-    printf '\n%sskrip berhenti. pasang ulang: bash <(curl -fsSL <url-raw>)%s\n' "$R" "$X"
+    printf '\n%sskrip berhenti. pasang ulang: bash <(curl -fsSL %s)%s\n' "$R" "$(cfg_get SELF_URL 2>/dev/null)" "$X"
     exit 1
   fi
   printf '%s lolos%s\n\n' "$D" "$X"
@@ -303,7 +302,7 @@ ask_yn() { local a; read -r -p " $1 [y/n] (${2:-n}): " a; a=${a:-${2:-n}}; [ "${
 
 curl_json() {
   local m=$1 url=$2 auth=$3; shift 3
-  local px=() h=(-H 'Accept: application/json' -H 'User-Agent: ax3net/1.1')
+  local px=() h=(-H 'Accept: application/json' -H 'User-Agent: ax3net/1.2')
   local p; p=$(cfg_get PROXY); [ -n "$p" ] && px=(--proxy "$p")
   [ -n "$auth" ] && h+=(-H "$auth")
   curl -sS --max-time 25 "${px[@]}" -X "$m" "${h[@]}" "$@" "$url"
@@ -540,23 +539,69 @@ hunt() {
 }
 
 setup() {
-  banner "konfigurasi"
-  printf '%s kosongkan yang tidak dipakai. kunci lama tetap bila dibiarkan kosong.%s\n\n' "$D" "$X"
-  local v
-  cfg_set API_ID "$(ask 'api_id (my.telegram.org)' "$(cfg_get API_ID)")"
-  cfg_set API_HASH "$(ask 'api_hash' "$(cfg_get API_HASH)")"
-  v=$(askpass 'kunci sms-activate.app (kosong = tetap)'); [ -n "$v" ] && cfg_set SAAPP_KEY "$v"
-  v=$(askpass 'kunci smstwins (kosong = tetap)'); [ -n "$v" ] && cfg_set STWINS_KEY "$v"
-  cfg_set OTPAPI_BASE "$(ask 'base otp-api self-host' "$(cfg_get OTPAPI_BASE)")"
-  cfg_set PASS2FA "$(ask 'sandi 2FA yang dipasang' "$(cfg_get PASS2FA)")"
-  cfg_set PROXY "$(ask 'proxy http' "$(cfg_get PROXY)")"
-  cfg_set TG_PROXY "$(ask 'proxy socks5 telegram (host:port)' "$(cfg_get TG_PROXY)")"
-  v=$(ask 'negara default' "$(cfg_get COUNTRY)"); cfg_set COUNTRY "${v^^}"
+  banner "konfigurasi cepat"
+  printf ' 3 langkah, sisanya otomatis.\n\n'
+
+  printf '%s1. kredensial telegram%s\n' "$Y" "$X"
+  printf '   buka %shttps://my.telegram.org%s -> API development tools\n\n' "$D" "$X"
+  local id hash
+  while :; do
+    id=$(ask "api_id" "$(cfg_get API_ID)")
+    [ -n "$id" ] && [ -z "${id//[0-9]/}" ] && break
+    printf '   %sapi_id harus angka%s\n' "$R" "$X"
+  done
+  while :; do
+    hash=$(ask "api_hash" "$(cfg_get API_HASH)")
+    [ ${#hash} -ge 30 ] && break
+    printf '   %sapi_hash 32 karakter%s\n' "$R" "$X"
+  done
+  cfg_set API_ID "$id"; cfg_set API_HASH "$hash"
+
+  printf '\n%s2. sumber nomor gratis%s\n' "$Y" "$X"
+  printf '   %s[1]%s sms-activate.app  kunci langsung jadi, tercepat\n' "$G" "$X"
+  printf '   %s[2]%s smstwins         perlu di-approve admin, lebih stabil\n' "$G" "$X"
+  printf '   %s[3]%s otp-api sendiri  tanpa kunci, butuh docker\n' "$G" "$X"
+  printf '   %s[4]%s lewati           isi nanti\n\n' "$G" "$X"
+  local pick k
+  pick=$(ask "pilihan" "1")
+  case $pick in
+    1) k=$(askpass "tempel kunci sms-activate.app")
+       [ -n "$k" ] && cfg_set SAAPP_KEY "$k" || printf '   %skunci kosong, diisi nanti%s\n' "$R" "$X";;
+    2) k=$(askpass "tempel kunci smstwins")
+       [ -n "$k" ] && cfg_set STWINS_KEY "$k" || printf '   %skunci kosong, diisi nanti%s\n' "$R" "$X";;
+    3) k=$(ask "base otp-api" "$(cfg_get OTPAPI_BASE)")
+       [ -n "$k" ] && cfg_set OTPAPI_BASE "${k%/}";;
+    *) printf '   %sdilewati%s\n' "$D" "$X";;
+  esac
+
+  [ -z "$(cfg_get COUNTRY)" ] && cfg_set COUNTRY ID
+  [ -f "$CFG" ] && chmod 600 "$CFG"
+
+  printf '\n%s3. ringkasan%s\n' "$Y" "$X"
   local n=0
-  [ -n "$(cfg_get SAAPP_KEY)" ] && n=$(( n + 1 ))
-  [ -n "$(cfg_get STWINS_KEY)" ] && n=$(( n + 1 ))
-  [ -n "$(cfg_get OTPAPI_BASE)" ] && n=$(( n + 1 ))
-  printf '\n%s%s sumber aktif. lanjut menu 2.%s\n' "$G" "$n" "$X"
+  printf '   api_id      %s\n' "$(cfg_get API_ID)"
+  [ -n "$(cfg_get SAAPP_KEY)" ] && { printf '   saapp       %s\n' "aktif"; n=$(( n + 1 )); }
+  [ -n "$(cfg_get STWINS_KEY)" ] && { printf '   smstwins    %s\n' "aktif"; n=$(( n + 1 )); }
+  [ -n "$(cfg_get OTPAPI_BASE)" ] && { printf '   otp-api     %s\n' "$(cfg_get OTPAPI_BASE)"; n=$(( n + 1 )); }
+  printf '   negara      %s\n' "$(cfg_get COUNTRY)"
+  printf '   sumber      %s%d%s\n' "$([ "$n" -gt 0 ] && printf '%s' "$G" || printf '%s' "$R")" "$n" "$X"
+
+  if [ "$n" -eq 0 ]; then
+    printf '\n%sbelum ada sumber. hunt tidak akan jalan sebelum diisi.%s\n' "$R" "$X"
+  fi
+  if [ "$(ask_yn "atur lanjutan (proxy / 2fa)?" n)" = 1 ]; then lanjutan; fi
+  printf '\n%sselesai. lanjut menu 2 untuk periksa sistem.%s\n' "$G" "$X"
+}
+
+lanjutan() {
+  banner "pengaturan lanjutan"
+  printf ' %skosongkan = biarkan seperti sekarang%s\n\n' "$D" "$X"
+  local v
+  v=$(askpass 'sandi 2FA yang dipasang'); [ -n "$v" ] && cfg_set PASS2FA "$v"
+  v=$(ask 'proxy http' "$(cfg_get PROXY)"); cfg_set PROXY "$v"
+  v=$(ask 'proxy socks5 telegram host:port' "$(cfg_get TG_PROXY)"); cfg_set TG_PROXY "$v"
+  v=$(ask 'negara default' "$(cfg_get COUNTRY)"); cfg_set COUNTRY "${v^^}"
+  printf '\n%stersimpan%s\n' "$G" "$X"
 }
 
 doctor() {
@@ -656,7 +701,10 @@ perbarui() {
 
 menu() {
   if [ ! -f "$CFG" ]; then
-    banner "pertama kali"; printf '%sisi konfigurasi dulu, menu terbuka setelahnya%s\n\n' "$Y" "$X"
+    banner "pertama kali"
+    printf '%s3 langkah singkat, siapkan dulu:%s\n' "$Y" "$X"
+    printf ' 1. api_id dan api_hash dari my.telegram.org\n'
+    printf ' 2. satu kunci sumber gratis\n\n'
     setup
   fi
   local p
@@ -665,7 +713,7 @@ menu() {
     printf ' %snegara %s | sumber aktif %s | akun %s%s\n\n' "$D" "$(cfg_get COUNTRY)" \
       "$( [ -n "$(cfg_get SAAPP_KEY)" ] && echo -n 1; [ -n "$(cfg_get STWINS_KEY)" ] && echo -n 1; [ -n "$(cfg_get OTPAPI_BASE)" ] && echo -n 1 )" \
       "$( [ -f "$ACC" ] && wc -l <"$ACC" || echo 0 )" "$X"
-    printf '  %s[1]%s pasang / ubah konfigurasi\n' "$Y" "$X"
+    printf '  %s[1]%s konfigurasi (3 langkah)\n' "$Y" "$X"
     printf '  %s[2]%s periksa sistem\n' "$Y" "$X"
     printf '  %s[3]%s status sumber\n' "$Y" "$X"
     printf '  %s[4]%s buru akun\n' "$Y" "$X"
@@ -674,12 +722,13 @@ menu() {
     printf '  %s[7]%s daftar akun\n' "$Y" "$X"
     printf '  %s[8]%s export data\n' "$Y" "$X"
     printf '  %s[9]%s perbarui skrip\n' "$Y" "$X"
+    printf '  %s[L]%s pengaturan lanjutan\n' "$Y" "$X"
     printf '  %s[0]%s keluar\n' "$Y" "$X"
     read -r -p $'\n nomor: ' p
-    case $p in
+    case ${p,,} in
       0) printf '\n%sselesai%s\n' "$D" "$X"; return 0;;
       1) setup;; 2) doctor;; 3) sources;; 4) hunt;;
-      5) login_manual;; 6) info_akun;; 7) daftar_akun;; 8) export_data;; 9) perbarui;;
+      5) login_manual;; 6) info_akun;; 7) daftar_akun;; 8) export_data;; 9) perbarui;; l) lanjutan;;
       *) printf ' %spilihan salah%s\n' "$R" "$X";;
     esac
     read -r -p $'\n enter untuk kembali ' _
@@ -702,12 +751,9 @@ mkdir -p "$PREFIX/bin"
 ln -sf "$DIR/ax3net.sh" "$PREFIX/bin/ax3net"
 [ -f "$DIR/config.conf" ] && chmod 600 "$DIR/config.conf"
 
-case $AX3NET_URL in
-  *USER/REPO*) ;;
-  *) grep -q '^SELF_URL=' "$DIR/config.conf" 2>/dev/null \
-       && sed -i "s|^SELF_URL=.*|SELF_URL=$AX3NET_URL|" "$DIR/config.conf" \
-       || printf 'SELF_URL=%s\n' "$AX3NET_URL" >>"$DIR/config.conf";;
-esac
+grep -q '^SELF_URL=' "$DIR/config.conf" 2>/dev/null \
+  && sed -i "s|^SELF_URL=.*|SELF_URL=$AX3NET_URL|" "$DIR/config.conf" \
+  || printf 'SELF_URL=%s\n' "$AX3NET_URL" >>"$DIR/config.conf"
 
 printf '\n\033[1;32mTERPASANG\033[0m  ->  perintah: ax3net\n'
 printf '  konfigurasi, sesi, dan data lama tetap utuh.\n\n'
