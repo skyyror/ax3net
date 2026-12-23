@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-#  ax3net :: pemasang + pembaru  ::  jalankan: bash <(curl -fsSL <url-raw>)
+#  ax3net 1.1 :: pemasang + pembaru  ::  jalankan: bash <(curl -fsSL <url-raw>)
 set -uo pipefail
 
 # ---- ganti dengan URL raw file ini setelah diunggah ----
@@ -20,8 +20,11 @@ command -v pkg >/dev/null || { printf '%sini bukan Termux%s\n' "$R" "$X"; exit 1
 printf '%s\n' "${D}menyiapkan dependensi...${X}"
 pkg update -y >/dev/null 2>&1 || true
 pkg install -y jq curl python termux-api >/dev/null 2>&1 || pkg install -y jq curl python
-python -m pip install -q --upgrade telethon || {
-  printf '%sGagal memasang telethon.%s\n' "$R" "$X"; exit 1; }
+python -m pip install -q --upgrade telethon 2>/dev/null || {
+  pkg install -y python-pip >/dev/null 2>&1 || true
+  python -m pip install -q --upgrade telethon || {
+    printf '%sGagal memasang telethon.%s\n' "$R" "$X"; exit 1; }
+}
 
 mkdir -p "$DIR/sessions" "$DIR/data"
 [ -f "$DIR/ax3net.sh" ] && cp "$DIR/ax3net.sh" "$DIR/ax3net.sh.bak.$(date +%s)"
@@ -108,7 +111,7 @@ def emit(user):
     print("USER=" + json.dumps(user, ensure_ascii=False))
 
 
-async def cmd_probe(_):
+async def cmd_probe(*_):
     cl = TelegramClient(None, int(CFG["API_ID"]), CFG["API_HASH"], proxy=proxy(),
                         connection_retries=4, retry_delay=1, timeout=20, use_ipv6=False)
     t0 = time.time()
@@ -195,8 +198,7 @@ async def cmd_pass(phone, pw, setpw):
         except Exception as e:
             print(f"ERR=sandi 2FA ditolak ({type(e).__name__})")
             return
-        u = await retry(cl.get_me)
-        d = profile(u)
+        d = profile(await retry(cl.get_me))
         if setpw == "1":
             try:
                 await cl.edit_2fa(new_password=pw)
@@ -301,7 +303,7 @@ ask_yn() { local a; read -r -p " $1 [y/n] (${2:-n}): " a; a=${a:-${2:-n}}; [ "${
 
 curl_json() {
   local m=$1 url=$2 auth=$3; shift 3
-  local px=() h=(-H 'Accept: application/json' -H 'User-Agent: ax3net/1.0')
+  local px=() h=(-H 'Accept: application/json' -H 'User-Agent: ax3net/1.1')
   local p; p=$(cfg_get PROXY); [ -n "$p" ] && px=(--proxy "$p")
   [ -n "$auth" ] && h+=(-H "$auth")
   curl -sS --max-time 25 "${px[@]}" -X "$m" "${h[@]}" "$@" "$url"
@@ -364,16 +366,33 @@ st_done() {
     -H 'Content-Type: application/json' -d "{\"token\":\"$2\"}" >/dev/null 2>&1
 }
 
+otp_country() {
+  case ${1^^} in
+    US|USA|UNITED*) echo USA;;
+    UK|GB|BRITAIN*) echo UK;;
+    CA|CANADA) echo Canada;;
+    DE|GERMANY) echo Germany;;
+    FR|FRANCE) echo France;;
+    ES|SPAIN) echo Spain;;
+    NL|NETHERLANDS) echo Netherlands;;
+    IN|INDIA) echo India;;
+    ID|INDONESIA) echo Indonesia;;
+    UA|UKRAINE) echo Ukraine;;
+    MD|MOLDOVA) echo Moldova;;
+    *) echo "${1^^}";;
+  esac
+}
 otp_pool() {
-  local b; b=$(cfg_get OTPAPI_BASE); b=${b%/}
-  curl_json GET "$b/list/$1" "" \
-    | jq -r '.[] | if type=="string" then . else (.phone // .number // "") end' 2>/dev/null \
+  local b c; b=$(cfg_get OTPAPI_BASE); b=${b%/}; c=$(otp_country "$1")
+  curl_json GET "$b/list/$c" "" \
+    | jq -r '(.phones // .)[] | if type=="string" then . else (.value // .phone // "") end' 2>/dev/null \
     | awk 'NF' | shuf | head -8
 }
 otp_codes() {
-  local b; b=$(cfg_get OTPAPI_BASE); b=${b%/}
-  curl_json GET "$b/$1" "" --get --data-urlencode 'match=Telegram' --data-urlencode 'ago=3m' \
-    | jq -r '[(.id // .text // "" | tostring), (.text // "")] | @tsv' 2>/dev/null
+  local b c p; b=$(cfg_get OTPAPI_BASE); b=${b%/}
+  c=$(otp_country "$(cfg_get COUNTRY)"); p=${1#+}
+  curl_json GET "$b/$c/$p" "" --get --data-urlencode 'match=Telegram' --data-urlencode 'ago=3m' \
+    | jq -r 'if .result.otp then [(.result.url // .result.otp), (.result.message // "")] | @tsv else empty end' 2>/dev/null
 }
 
 engine() { python "$ENG" "$@" 2>&1; }
@@ -419,12 +438,13 @@ show_user() {
 }
 
 hunt_one() {
-  local src=$1 phone=$2 item=$3 token=${4-} out hash type code pw
+  local src=$1 phone=$2 item=$3 token=${4-} out hash type code pw user
   printf ' + %s  %s(via %s)%s\n' "$phone" "$D" "$src" "$X"
   out=$(engine_retry send "$phone") || { echo "   x mesin gagal"; return 1; }
   sed -n 's/^NOTE=/   ! /p' <<<"$out"
-  if grep -q '^ERR=' <<<"$out"; then echo "   x $(sed -n 's/^ERR=//p' <<<"$out")"; return 1; fi
-  hash=$(sed -n 's/^HASH=//p' <<<"$out"); type=$(sed -n 's/^TYPE=//p' <<<"$out")
+  if grep -q '^ERR=' <<<"$out"; then echo "   x $(sed -n 's/^ERR=//p' <<<"$out" | head -1)"; return 1; fi
+  hash=$(sed -n 's/^HASH=//p' <<<"$out" | head -1)
+  type=$(sed -n 's/^TYPE=//p' <<<"$out" | head -1)
   [ -z "$hash" ] && { echo "   x tanpa hash"; return 1; }
   [ "$type" = "SentCodeTypeApp" ] && echo "   ! kode ke aplikasi"
 
@@ -436,7 +456,6 @@ hunt_one() {
     pw=$(cfg_get PASS2FA)
     if [ -n "$pw" ]; then out=$(engine_retry pass "$phone" "$pw" 1)
     else
-      [ "${YES:-0}" = 1 ] && { echo "   x butuh 2FA"; return 1; }
       pw=$(askpass "sandi 2FA")
       [ -z "$pw" ] && { echo "   x butuh 2FA"; return 1; }
       out=$(engine_retry pass "$phone" "$pw" 0)
@@ -444,7 +463,7 @@ hunt_one() {
   fi
   if ! grep -q '^OK=1' <<<"$out"; then echo "   x $(sed -n 's/^ERR=//p' <<<"$out" | head -1)"; return 1; fi
 
-  local user; user=$(sed -n 's/^USER=//p' <<<"$out" | head -1)
+  user=$(sed -n 's/^USER=//p' <<<"$out" | head -1)
   [ -n "$user" ] && printf '%s\n' "$user" >>"$ACC"
   show_user "$user"
   vib 420; toast "akun bertambah"
@@ -466,11 +485,12 @@ hunt() {
   delay=$(ask "jeda antar nomor (detik)" 3)
   strict=$(ask_yn "mode ketat (cooldown saat otp kosong)" n)
   resume=$(ask_yn "lanjutkan progres terakhir" n)
+  cfg_set COUNTRY "$country"
 
   banner "buru $count akun dari $country"
   out=$(engine probe)
   if grep -q '^OK=' <<<"$out"; then printf ' %stelegram siap (%s)%s\n' "$D" "$(sed -n 's/^OK=//p' <<<"$out")" "$X"
-  else printf '%slogin belum siap: %s - jalankan menu 2%s\n' "$R" "$(sed -n 's/^ERR=//p' <<<"$out")" "$X"; return 1; fi
+  else printf '%slogin belum siap: %s - jalankan menu 2%s\n' "$R" "$(sed -n 's/^ERR=//p' <<<"$out" | head -1)" "$X"; return 1; fi
 
   SRCS=()
   [ -n "$(cfg_get SAAPP_KEY)" ] && SRCS+=(saapp)
@@ -521,16 +541,17 @@ hunt() {
 
 setup() {
   banner "konfigurasi"
-  printf '%s kosongkan yang tidak dipakai, minimal satu sumber%s\n\n' "$D" "$X"
+  printf '%s kosongkan yang tidak dipakai. kunci lama tetap bila dibiarkan kosong.%s\n\n' "$D" "$X"
+  local v
   cfg_set API_ID "$(ask 'api_id (my.telegram.org)' "$(cfg_get API_ID)")"
   cfg_set API_HASH "$(ask 'api_hash' "$(cfg_get API_HASH)")"
-  cfg_set SAAPP_KEY "$(askpass 'kunci sms-activate.app')"
-  cfg_set STWINS_KEY "$(askpass 'kunci smstwins')"
+  v=$(askpass 'kunci sms-activate.app (kosong = tetap)'); [ -n "$v" ] && cfg_set SAAPP_KEY "$v"
+  v=$(askpass 'kunci smstwins (kosong = tetap)'); [ -n "$v" ] && cfg_set STWINS_KEY "$v"
   cfg_set OTPAPI_BASE "$(ask 'base otp-api self-host' "$(cfg_get OTPAPI_BASE)")"
   cfg_set PASS2FA "$(ask 'sandi 2FA yang dipasang' "$(cfg_get PASS2FA)")"
   cfg_set PROXY "$(ask 'proxy http' "$(cfg_get PROXY)")"
   cfg_set TG_PROXY "$(ask 'proxy socks5 telegram (host:port)' "$(cfg_get TG_PROXY)")"
-  cfg_set COUNTRY "$(ask 'negara default' "$(cfg_get COUNTRY)")"
+  v=$(ask 'negara default' "$(cfg_get COUNTRY)"); cfg_set COUNTRY "${v^^}"
   local n=0
   [ -n "$(cfg_get SAAPP_KEY)" ] && n=$(( n + 1 ))
   [ -n "$(cfg_get STWINS_KEY)" ] && n=$(( n + 1 ))
@@ -544,7 +565,7 @@ doctor() {
   local out n k
   out=$(engine probe)
   if grep -q '^OK=' <<<"$out"; then printf ' telegram     %slolos%s %s\n' "$G" "$X" "$(sed -n 's/^OK=//p' <<<"$out")"
-  else printf ' telegram     %sgagal%s %s\n' "$R" "$X" "$(sed -n 's/^ERR=//p' <<<"$out")"; fi
+  else printf ' telegram     %sgagal%s %s\n' "$R" "$X" "$(sed -n 's/^ERR=//p' <<<"$out" | head -1)"; fi
 
   for s in saapp smstwins otpapi; do
     case $s in saapp) k=$(cfg_get SAAPP_KEY);; smstwins) k=$(cfg_get STWINS_KEY);; otpapi) k=$(cfg_get OTPAPI_BASE);; esac
@@ -572,11 +593,19 @@ sources() {
 login_manual() {
   need_cfg || return 1
   banner "login manual"
-  local phone code out pw user
+  local phone out hash code pw user
   phone=$(ask "nomor lengkap (+62...)")
+  out=$(engine_retry send "$phone")
+  sed -n 's/^NOTE=/   ! /p' <<<"$out"
+  hash=$(sed -n 's/^HASH=//p' <<<"$out" | head -1)
+  if [ -z "$hash" ]; then printf '   x %s\n' "$(sed -n 's/^ERR=//p' <<<"$out" | head -1)"; return 1; fi
+  printf '   kode dikirim. buka Telegram di perangkat lain bila perlu.\n'
   code=$(ask "kode OTP")
-  out=$(engine_retry signin "$phone" "" "$code")
-  grep -q '^NEED2FA' <<<"$out" && { pw=$(askpass "sandi 2FA"); out=$(engine_retry pass "$phone" "$pw" 0); }
+  out=$(engine_retry signin "$phone" "$hash" "$code")
+  if grep -q '^NEED2FA' <<<"$out"; then
+    pw=$(askpass "sandi 2FA"); [ -z "$pw" ] && { printf '   x butuh 2FA\n'; return 1; }
+    out=$(engine_retry pass "$phone" "$pw" 0)
+  fi
   user=$(sed -n 's/^USER=//p' <<<"$out" | head -1)
   if [ -n "$user" ]; then printf '%s\n' "$user" >>"$ACC"; show_user "$user"
   else printf '%s%s%s\n' "$R" "$(sed -n 's/^ERR=//p' <<<"$out" | head -1)" "$X"; fi
@@ -681,6 +710,6 @@ case $AX3NET_URL in
 esac
 
 printf '\n\033[1;32mTERPASANG\033[0m  ->  perintah: ax3net\n'
-printf '  konfigurasi dan data lama tetap utuh.\n\n'
+printf '  konfigurasi, sesi, dan data lama tetap utuh.\n\n'
 [ "$LAUNCH" = 1 ] && [ -t 0 ] && exec ax3net
 printf '  jalankan: ax3net\n'
